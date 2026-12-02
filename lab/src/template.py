@@ -55,15 +55,46 @@ def run_delete_visibility_drill(
     # 4. Update hop_shipment_id: IN_TRANSIT -> DELIVERY_FAILED -> COD_COLLECTED
     # 5. Hard-delete delete_shipment_id
     # 6. Compare extract_nightly_batch() vs. read_cdc_events("logix_m1_slot", include_tombstones=True)
-    _ = (seed_path, delete_shipment_id, hop_shipment_id)
+    seed_path = seed_path or RAW_DATA_DIR / "logix_shipments_seed.json"
+    seed = json.loads(Path(seed_path).read_text(encoding="utf-8"))
+
+    db = SourceDatabase()
+    db.create_replication_slot("logix_m1_slot", start_lsn=0)   # PHẢI trước khi insert
+    for row in seed:
+        db.insert_shipment(row)
+    for status, ts in [("IN_TRANSIT", 1764661000000),
+                   ("DELIVERY_FAILED", 1764662000000),
+                   ("COD_COLLECTED", 1764663000000)]:
+        db.update_shipment_status(hop_shipment_id, status, ts)
+
+    db.hard_delete_shipment(delete_shipment_id, 1764664000000)
+    batch_rows = db.extract_nightly_batch(since_ts_ms=0)
+    batch_ids = [r["shipment_id"] for r in batch_rows]
+    batch_saw_delete = delete_shipment_id in batch_ids          # mong đợi False
+    batch_saw_failed = any(
+        r["shipment_id"] == hop_shipment_id and r["status"] == "DELIVERY_FAILED"
+        for r in batch_rows
+    ) 
+    events = db.read_cdc_events("logix_m1_slot", include_tombstones=True, advance_slot=True)
+
+    cdc_delete_events = [e for e in events
+        if e["key"] == delete_shipment_id
+        and isinstance(e["value"], dict) and e["value"]["op"] == "d"]
+
+    tombstone_events = [e for e in events
+        if e["key"] == delete_shipment_id and e["value"] is None]
+
+    cdc_hop_statuses = [e["value"]["after"]["status"] for e in events
+        if e["key"] == hop_shipment_id
+        and isinstance(e["value"], dict) and e["value"]["after"] is not None]   
     return {
-        "batch_shipment_ids": [],
-        "batch_saw_delete": True,
-        "batch_saw_intermediate_failed": True,
-        "cdc_delete_events": [],
-        "tombstone_events": [],
-        "cdc_hop_statuses": [],
-    }
+        "batch_shipment_ids": batch_ids,
+        "batch_saw_delete": batch_saw_delete,
+        "batch_saw_intermediate_failed": batch_saw_failed,
+        "cdc_delete_events": cdc_delete_events,
+        "tombstone_events": tombstone_events,
+        "cdc_hop_statuses": cdc_hop_statuses,
+    }          
 
 
 # =============================================================================
