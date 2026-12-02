@@ -108,7 +108,26 @@ edge: `python lab/tools/test_lab.py lab/tests/test_edge_cases.py -q` → `5 pass
 
 ### M4 — Replication Slot Hygiene
 
-Ghi hành vi quan sát được, lệnh kiểm tra, commit và đường dẫn log. Giải thích bằng kết quả của bạn: Lag vượt 32.768 byte; heartbeat đưa lag về 0; drop slot và reclaim đưa retained WAL về 0.
+**Code:** `run_slot_hygiene_drill` trong [template.py](../../lab/src/template.py) — commit `[hash]`
+**Lệnh kiểm tra:** `python lab/tools/test_lab.py lab/tests/autograder -k m4 -q` → `1 passed, 9 deselected in 0.01s`
+**Log:** [lab/results/pytest-m4.txt](../../lab/results/pytest-m4.txt)
+
+**Kịch bản:** tạo slot `logix_cod_slot` (LSN 0) → pause connector → ghi 12 noise event × 4.096 byte
+vào bảng `audit_noise` → đo lag → (A) resume + heartbeat → đo lag → (B) drop slot + reclaim WAL → đo WAL còn giữ.
+
+| Giai đoạn | Chỉ số | Giá trị | Ngưỡng / kỳ vọng |
+|---|---|---:|---|
+| Connector dừng, nguồn vẫn ghi | `lag_while_paused_bytes` | 50918 | > 32.768 → `alert_triggered = True` |
+| Phục hồi A: resume + heartbeat | `lag_after_heartbeat_bytes` | 0 | 0 |
+| Phục hồi B: drop slot + reclaim | `retained_wal_after_drop_bytes` | 0 | 0 |
+
+**Giải thích:**
+- Slot ghi vị trí connector đã xác nhận đọc xong nên mọi dòng WAL sau vị trí đó phải được giữ lại để connector đọc tiếp. Connector dừng thì vị trí đứng yên, còn WAL vẫn tăng. Ngoài thực tế, tình huống này có thể làm đầy đĩa và sập DB nguồn.
+- Mỗi noise event có 4.096 byte phần đệm, cộng 128 byte phần header mô phỏng, cộng 19 byte JSON ở 10 noise đầu và 20 byte ở 2 noise cuối. Nhân với 12 sẽ ra 50918.
+- audit_noise không nằm trong publication, nên CDC không phát ra sự kiện nào từ bảng này để connector xác nhận. Kết quả là slot không tiến lên được dù connector đang chạy. Heartbeat ghi vào debezium_heartbeat, bảng này có trong publication, nên slot được đẩy lên tới LSN của heartbeat.
+- heartbeat dùng khi connector vẫn cần chạy tiếp. Drop slot dùng khi ngừng hẳn CDC: dọn được hết WAL, nhưng mất vị trí đọc, nên muốn chạy lại phải snapshot lại toàn bộ và có thể lỡ các thay đổi xảy ra trong lúc dừng.
+
+**Giới hạn mô phỏng:** Byte WAL ở đây là kích thước JSON cộng phần cố định, không phải segment WAL 16 MB của Postgres. reclaim_wal là thao tác xóa dòng trong SQLite. Ngoài production, nên đặt thêm max_slot_wal_keep_size (file docker-compose tham khảo của bài để 2GB) và cảnh báo trên pg_replication_slots.
 
 ### M5 — Schema Evolution BACKWARD
 
