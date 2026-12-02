@@ -43,7 +43,7 @@ qua IN_TRANSIT → DELIVERY_FAILED → COD_COLLECTED → hard delete `LX-DEL-001
 
 ### M2 — Transactional Outbox
 
-**Code:** `write_order_and_outbox_atomic`, `route_outbox_event` trong [template.py](../../lab/src/template.py) — commit `[hash]`
+**Code:** `write_order_and_outbox_atomic`, `route_outbox_event` trong [template.py](../../lab/src/template.py) — commit `7060b7f`
 **Lệnh kiểm tra:** `python lab/tools/test_lab.py lab/tests/autograder -k m2 -q` → `3 passed, 7 deselected in 0.01s`
 **Log:** [lab/results/pytest-m2.txt](../../lab/results/pytest-m2.txt)
 
@@ -54,7 +54,7 @@ qua IN_TRANSIT → DELIVERY_FAILED → COD_COLLECTED → hard delete `LX-DEL-001
 | Ghi bình thường (`LX-OBX-01`) | `True` | 1 | 1 |
 | Lỗi sau khi ghi order (`fail_after_order=True`) | `RuntimeError` | 0 | 0 |
 
-Khi db.transaction() mở BEGIN thì lệnh insert_shipment bên trong thấy đã có transaction nên không tự commit. Khi exception thoát khỏi khối with, engine gọi ROLLBACK và xóa luôn lệnh insert order. Nếu không có outbox thì sẽ xảy ra dual write: order đã lưu nhưng event bị mất, nên hệ thống phía sau không bao giờ biết đơn này tồn tại.
+Khi db.transaction() mở BEGIN thì lệnh insert_shipment bên trong thấy đã có transaction nên không tự commit. Khi exception thoát khỏi khối with, engine gọi ROLLBACK và xóa luôn lệnh insert order. Nếu không có outbox thì sẽ xảy ra dual write: order đã lưu nhưng event bị mất, nên hệ thống phía sau không bao giờ biết đơn này tồn tại. Hàm chạy insert_shipment xong mới raise, vậy mà cod_shipments vẫn là 0.
 
 **2. Định tuyến kiểu Outbox Event Router (3 event cùng vận đơn `LX-KEY-99`)**
 
@@ -64,14 +64,47 @@ Khi db.transaction() mở BEGIN thì lệnh insert_shipment bên trong thấy đ
 | IN_TRANSIT | logix.outbox.event.Shipment | LX-KEY-99 | 4 | 1 | event_id=evt-1, event_type=ShipmentIN_TRANSIT |
 | COD_COLLECTED | logix.outbox.event.Shipment | LX-KEY-99 | 4 | 2 | event_id=evt-2, event_type=ShipmentCOD_COLLECTED |
 
-Broker chọn partition bằng hash(key) % số partition, nếu cùng key thì luôn ra cùng partition. Kafka chỉ đảm bảo thứ tự trong một partition, nên offset 0→1→2 tương ứng đúng CREATED→IN_TRANSIT→COD_COLLECTED, hàm chạy insert_shipment xong mới raise, vậy mà cod_shipments vẫn là 0.
+Broker chọn partition bằng hash(key) % số partition, nếu cùng key thì luôn ra cùng partition. Kafka chỉ đảm bảo thứ tự trong một partition, nên offset 0→1→2 tương ứng đúng CREATED→IN_TRANSIT→COD_COLLECTED.
 event_id là id duy nhất của event. Consumer dùng nó để nhận ra event bị gửi lại trong cơ chế at-least-once (dedupe), nếu không có thì khi gặp lỗi có rủi ro bị ghi nhận/đối soát COD hai lần cho cùng một vận đơn.
 
 **Giới hạn mô phỏng:** router là hàm Python thay cho SMT EventRouter của Debezium; partition chọn bằng MD5 của key, khác hàm băm murmur2 của Kafka thật
 
 ### M3 — Crash-and-Replay Proof
 
-Ghi hành vi quan sát được, lệnh kiểm tra, commit và đường dẫn log. Giải thích bằng kết quả của bạn: Merge sau replay khớp golden: 5 dòng, 2.650.000 đồng và cùng SHA-256. Append từ 12 lên 16 dòng khi replay 4 thông điệp.
+**Code:** `consume_batch_with_sink`, `run_crash_and_replay_proof` trong [template.py](../../lab/src/template.py) — commit `[hash]`
+**Lệnh kiểm tra:** `python lab/tools/test_lab.py lab/tests/autograder -k m3 -q` → `2 passed, 8 deselected in 0.02s`;
+edge: `python lab/tools/test_lab.py lab/tests/test_edge_cases.py -q` → `5 passed in 0.02s`
+**Log:** [lab/results/pytest-m3.txt](../../lab/results/pytest-m3.txt)
+
+**Kịch bản:** 14 dòng trong `logix_cod_events.jsonl` (6 create, 5 update, 1 delete + 1 tombstone của LX-2003, 1 bản trùng LX-2002 LSN 109) → topic `logix.public.cod_shipments`, 6 partition. Consumer ghi sink trước, commit offset sau; crash sau message thứ 4 (LSN 101–104), chưa commit → replay từ offset 0.
+
+**Bốn lượt đối chứng (crash_after_n=4)**
+
+| Lượt | Sink | Crash | Dòng | Tổng COD (VND) | SHA-256 (8 ký tự đầu) |
+|---|---|---|---:|---:|---|
+| 1. Golden | merge | không | 5 | 2.650.000 | f5f29671 |
+| 2. Merge replay | merge | sau 4 msg | 5 | 2.650.000 | f5f29671 |
+| 3. Append baseline | append | không | 12 | 7.850.000 | 36500a95 |
+| 4. Append replay | append | sau 4 msg | 16 | 10.900.000 | dee53df5 |
+
+`merge_matches_golden = True`, `append_corrupted = True`, `replay_extra_rows = 4`
+
+**Tách hai nguồn sai lệch của append**
+
+| So sánh | Chênh dòng | Chênh COD | Nguyên nhân |
+|---|---:|---:|---|
+| Lượt 3 so với Lượt 1 | +7 | +5.200.000 | Kiểu sink append |
+| Lượt 4 so với Lượt 3 | +4 | +3.050.000 | Replay at-least-once |
+
+**Giải thích:**
+- Merge khớp golden là do upsert theo khóa chính shipment_id, ghi lại cùng dữ liệu thì không tạo dòng mới. Đồng thời có điều kiện last_lsn, nên bản LSN cũ không ghi đè được bản mới, và có delete watermark, nên khi replay thì LX-2003 không xuất hiện lại.
+- Append baseline lệch là do append lưu mọi phiên bản của một vận đơn (create + các update) và không xóa được LX-2003. Phần lệch này do kiểu sink, không liên quan đến crash.
+- 4 dòng thừa đó là LSN 101–104, gồm LX-2001 tạo, LX-2002 tạo, LX-2003 tạo, LX-2001 → DELIVERY_FAILED. Tự cộng COD của 4 dòng này để kiểm xem có ra 3.050.000 không. Chúng đã vào sink nhưng offset chưa commit, nên replay đọc lại và append chèn thêm.
+- Phải ghi sink trước rồi mới commit là do nếu commit offset trước rồi mới crash thì message bị mất (at-most-once). Ghi sink trước thì có thể bị trùng, nhưng sink merge xử lý được trùng.
+
+**Kiểm thêm:** append bị ghi trùng đúng bằng số message trước lúc crash, cụ thể crash@2 cho 14 dòng và crash@8 cho 19 dòng. Như vậy số dòng thừa phụ thuộc vào thời điểm crash, còn merge thì luôn giữ nguyên.
+
+**Giới hạn mô phỏng:** Crash được tiêm bằng exception, không phải tiến trình chết thật. Offset được lưu trong bộ nhớ của broker giả lập. Trong thực tế còn có rebalance và commit ngầm định (auto-commit), bài này không mô phỏng.
 
 ### M4 — Replication Slot Hygiene
 
