@@ -96,7 +96,7 @@ event_id là id duy nhất của event. Consumer dùng nó để nhận ra event
 
 ### M3 — Crash-and-Replay Proof
 
-**Code:** `consume_batch_with_sink`, `run_crash_and_replay_proof` trong [template.py](../../lab/src/template.py) — commit `[hash]`
+**Code:** `consume_batch_with_sink`, `run_crash_and_replay_proof` trong [template.py](../../lab/src/template.py) — commit `7bceb57`
 **Lệnh kiểm tra:** `python lab/tools/test_lab.py lab/tests/autograder -k m3 -q` → `2 passed, 8 deselected in 0.02s`;
 edge: `python lab/tools/test_lab.py lab/tests/test_edge_cases.py -q` → `5 passed in 0.02s`
 **Log:** [lab/results/pytest-m3.txt](../../lab/results/pytest-m3.txt)
@@ -124,7 +124,7 @@ edge: `python lab/tools/test_lab.py lab/tests/test_edge_cases.py -q` → `5 pass
 **Giải thích:**
 - Merge khớp golden là do upsert theo khóa chính shipment_id, ghi lại cùng dữ liệu thì không tạo dòng mới. Đồng thời có điều kiện last_lsn, nên bản LSN cũ không ghi đè được bản mới, và có delete watermark, nên khi replay thì LX-2003 không xuất hiện lại.
 - Append baseline lệch là do append lưu mọi phiên bản của một vận đơn (create + các update) và không xóa được LX-2003. Phần lệch này do kiểu sink, không liên quan đến crash.
-- 4 dòng thừa đó là LSN 101–104, gồm LX-2001 tạo, LX-2002 tạo, LX-2003 tạo, LX-2001 → DELIVERY_FAILED. Tự cộng COD của 4 dòng này để kiểm xem có ra 3.050.000 không. Chúng đã vào sink nhưng offset chưa commit, nên replay đọc lại và append chèn thêm.
+- 4 dòng thừa đó là LSN 101–104, gồm LX-2001 tạo, LX-2002 tạo, LX-2003 tạo, LX-2001 → DELIVERY_FAILED. Chúng đã vào sink nhưng offset chưa commit, nên replay đọc lại và append chèn thêm.
 - Phải ghi sink trước rồi mới commit là do nếu commit offset trước rồi mới crash thì message bị mất (at-most-once). Ghi sink trước thì có thể bị trùng, nhưng sink merge xử lý được trùng.
 
 **Kiểm thêm:** append bị ghi trùng đúng bằng số message trước lúc crash, cụ thể crash@2 cho 14 dòng và crash@8 cho 19 dòng. Như vậy số dòng thừa phụ thuộc vào thời điểm crash, còn merge thì luôn giữ nguyên.
