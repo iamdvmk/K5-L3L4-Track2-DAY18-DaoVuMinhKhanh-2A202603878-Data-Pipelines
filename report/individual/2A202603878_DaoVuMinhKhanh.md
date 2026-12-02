@@ -9,7 +9,7 @@
 - Lớp: L3B
 - Repo bài nộp: https://github.com/iamdvmk/K5-L3L4-Track2-DAY18-DaoVuMinhKhanh-2A202603878-Data-Pipelines
 - Commit được nộp:
-- Python, hệ điều hành và phiên bản dependency thực tế:
+- Python, hệ điều hành và phiên bản dependency thực tế: Python 3.13.17, hệ điều hành Window, phiên bản dependency 8.4.2
 
 ## 2. Tóm tắt cách làm
 
@@ -21,7 +21,7 @@ Dẫn đến code `../../lab/src/template.py` và log đã tạo trong `../../la
 
 ### M1 — Delete Visibility
 
-**Code:** `run_delete_visibility_drill` trong [template.py](../../lab/src/template.py) — commit `[hash]`
+**Code:** `run_delete_visibility_drill` trong [template.py](../../lab/src/template.py) — commit `65e40d0`
 **Lệnh kiểm tra:** `python lab/tools/test_lab.py lab/tests/autograder -k m1 -q` → 2 passed, 8 deselected in 0.03s
 **Log:** [lab/results/pytest-m1.txt](../../lab/results/pytest-m1.txt)
 
@@ -35,15 +35,39 @@ qua IN_TRANSIT → DELIVERY_FAILED → COD_COLLECTED → hard delete `LX-DEL-001
 | Trạng thái của LX-HOP-001 | COD_COLLECTED | ['CREATED', 'IN_TRANSIT', 'DELIVERY_FAILED', 'COD_COLLECTED'] |
 
 **Giải thích:**
-- Batch không thấy DELETE là do dữ liệu được trả về là None sau khi đã bị xóa trong DB
-- Tombstone để đánh dấu xem những dữ liệu nào đã bị xóa phục vụ cho log của Kafka
-- Kho phân tích vẫn giữ LX-DEL-001 (1.500.000đ) vì batch không bao giờ báo xóa, nên tổng COD bị đếm thừa. Không ai biết LX-HOP-001 từng giao thất bại, nên không đối soát hay phân tích được tỷ lệ giao thất bại.
+- Batch không thấy DELETE là do dữ liệu không có mặt trong câu lệnh SELECT sau khi đã bị xóa trong DB, khiến cho DELIVERY_FAILED bị mất: lần update sau đã ghi đè lên trạng thái đó trước khi batch chạy
+- Tombstone đi sau những dữ liệu đã bị xóa nhằm phục vụ cho log của Kafka, báo cho Kafka log compaction biết key LX-DEL-001 có thể dọn khỏi topic.
+- Kho phân tích vẫn giữ LX-DEL-001 (1.500.000đ) vì batch không bao giờ báo xóa dẫn đến tổng COD bị đếm thừa. Không ai biết LX-HOP-001 từng giao thất bại vậy nên không thể đối soát hay phân tích được tỷ lệ giao thất bại.
 
 **Giới hạn mô phỏng:** WAL/slot là bảng SQLite trong engine, không phải Postgres/Debezium thật
 
 ### M2 — Transactional Outbox
 
-Ghi hành vi quan sát được, lệnh kiểm tra, commit và đường dẫn log. Giải thích bằng kết quả của bạn: Ghi thành công có cả hai bảng; khi lỗi cả hai bảng rỗng; routing đúng topic, key và headers.
+**Code:** `write_order_and_outbox_atomic`, `route_outbox_event` trong [template.py](../../lab/src/template.py) — commit `[hash]`
+**Lệnh kiểm tra:** `python lab/tools/test_lab.py lab/tests/autograder -k m2 -q` → `3 passed, 7 deselected in 0.01s`
+**Log:** [lab/results/pytest-m2.txt](../../lab/results/pytest-m2.txt)
+
+**1. Ghi nguyên tử (order + outbox trong một transaction)**
+
+| Kịch bản | Kết quả hàm | `cod_shipments` | `outbox_events` |
+|---|---|---:|---:|
+| Ghi bình thường (`LX-OBX-01`) | `True` | 1 | 1 |
+| Lỗi sau khi ghi order (`fail_after_order=True`) | `RuntimeError` | 0 | 0 |
+
+Khi db.transaction() mở BEGIN thì lệnh insert_shipment bên trong thấy đã có transaction nên không tự commit. Khi exception thoát khỏi khối with, engine gọi ROLLBACK và xóa luôn lệnh insert order. Nếu không có outbox thì sẽ xảy ra dual write: order đã lưu nhưng event bị mất, nên hệ thống phía sau không bao giờ biết đơn này tồn tại.
+
+**2. Định tuyến kiểu Outbox Event Router (3 event cùng vận đơn `LX-KEY-99`)**
+
+| Event | Topic | Key | Partition | Offset | Headers |
+|---|---|---|---:|---:|---|
+| CREATED | logix.outbox.event.Shipment | LX-KEY-99 | 4 | 0 | event_id=evt-0, event_type=ShipmentCREATED |
+| IN_TRANSIT | logix.outbox.event.Shipment | LX-KEY-99 | 4 | 1 | event_id=evt-1, event_type=ShipmentIN_TRANSIT |
+| COD_COLLECTED | logix.outbox.event.Shipment | LX-KEY-99 | 4 | 2 | event_id=evt-2, event_type=ShipmentCOD_COLLECTED |
+
+Broker chọn partition bằng hash(key) % số partition, nếu cùng key thì luôn ra cùng partition. Kafka chỉ đảm bảo thứ tự trong một partition, nên offset 0→1→2 tương ứng đúng CREATED→IN_TRANSIT→COD_COLLECTED, hàm chạy insert_shipment xong mới raise, vậy mà cod_shipments vẫn là 0.
+event_id là id duy nhất của event. Consumer dùng nó để nhận ra event bị gửi lại trong cơ chế at-least-once (dedupe), nếu không có thì khi gặp lỗi có rủi ro bị ghi nhận/đối soát COD hai lần cho cùng một vận đơn.
+
+**Giới hạn mô phỏng:** router là hàm Python thay cho SMT EventRouter của Debezium; partition chọn bằng MD5 của key, khác hàm băm murmur2 của Kafka thật
 
 ### M3 — Crash-and-Replay Proof
 
