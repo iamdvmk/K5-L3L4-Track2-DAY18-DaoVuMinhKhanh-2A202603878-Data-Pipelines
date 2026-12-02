@@ -357,13 +357,38 @@ def check_schema_evolution_backward(
         - reasons: List[str]
     """
     # TODO 7: Implement BACKWARD compatibility check.
-    _ = (registry, subject, candidate_schema)
-    return {
-        "compatible": False,
-        "registered_version": None,
-        "breaking_fields": [],
-        "reasons": ["Not implemented yet"],
-    }
+    prev = registry.get_latest_schema(subject)
+
+    # Lần đầu: chưa có gì để so → đăng ký luôn
+    if prev is None:
+        version = registry.register_raw(subject, candidate_schema)
+        return {"compatible": True, "registered_version": version,
+                "breaking_fields": [], "reasons": []}
+
+    prev_fields = {f["name"]: f for f in prev.get("fields", [])}
+    breaking_fields: List[str] = []
+    reasons: List[str] = []
+
+    for field in candidate_schema.get("fields", []):
+        name = field["name"]
+        if name not in prev_fields:
+            if field.get("required", False) and "default" not in field:
+                breaking_fields.append(name)
+                reasons.append(f"New required field '{name}' has no default; old records cannot be read")
+        else:
+            old_type = prev_fields[name].get("type")
+            new_type = field.get("type")
+            if new_type != old_type:
+                breaking_fields.append(name)
+                reasons.append(f"Field '{name}' changed type {old_type} -> {new_type}")
+
+    if breaking_fields:
+        return {"compatible": False, "registered_version": None,
+                "breaking_fields": breaking_fields, "reasons": reasons}
+
+    version = registry.register_raw(subject, candidate_schema)
+    return {"compatible": True, "registered_version": version,
+            "breaking_fields": [], "reasons": []}
 
 
 def main() -> None:

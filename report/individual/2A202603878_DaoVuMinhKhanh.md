@@ -108,7 +108,7 @@ edge: `python lab/tools/test_lab.py lab/tests/test_edge_cases.py -q` → `5 pass
 
 ### M4 — Replication Slot Hygiene
 
-**Code:** `run_slot_hygiene_drill` trong [template.py](../../lab/src/template.py) — commit `[hash]`
+**Code:** `run_slot_hygiene_drill` trong [template.py](../../lab/src/template.py) — commit `26c96e7`
 **Lệnh kiểm tra:** `python lab/tools/test_lab.py lab/tests/autograder -k m4 -q` → `1 passed, 9 deselected in 0.01s`
 **Log:** [lab/results/pytest-m4.txt](../../lab/results/pytest-m4.txt)
 
@@ -131,7 +131,26 @@ vào bảng `audit_noise` → đo lag → (A) resume + heartbeat → đo lag →
 
 ### M5 — Schema Evolution BACKWARD
 
-Ghi hành vi quan sát được, lệnh kiểm tra, commit và đường dẫn log. Giải thích bằng kết quả của bạn: v1 và v2 được chấp nhận; v3 và v4 bị từ chối với lý do và tên trường cụ thể.
+**Code:** `check_schema_evolution_backward` trong [template.py](../../lab/src/template.py) — commit `[hash]`
+**Lệnh kiểm tra:** `python lab/tools/test_lab.py lab/tests/autograder -k m5 -q` → `2 passed, 8 deselected in 0.01s`
+**Log:** [lab/results/pytest-m5.txt](../../lab/results/pytest-m5.txt)
+
+| Schema | Thay đổi so với bản trước | compatible | registered_version | breaking_fields / lý do |
+|---|---|---|---|---|
+| v1 | baseline | True | 1 | – |
+| v2 | thêm cod_fee_vnd (int, không bắt buộc, default 0) | True | 2 | – |
+| v3 | thêm customs_clearance_code (string, bắt buộc, không có default) | False | None | ['customs_clearance_code'], New required field 'customs_clearance_code' has no default; old records cannot be read |
+| v4 | đổi cod_amount_vnd từ int sang string | False | None | ['cod_amount_vnd'], Field 'cod_amount_vnd' changed type int -> string |
+
+Số version trong registry sau 4 lần thử: 2
+
+**Giải thích:**
+- BACKWARD: bên đọc dùng schema mới, bên ghi dữ liệu là producer cũ. Thường thì consumer được nâng cấp trước producer.
+- so với v2 thì ở v3 consumer đọc một record cũ không có cod_fee_vnd → nó điền default 0 và chạy tiếp. Record cũ cũng không có customs_clearance_code → nhưng field này bắt buộc mà không có giá trị thay thế, nên consumer deserialize lỗi.
+- phép SUM(cod_amount_vnd) dùng để đối soát COD nên nếu đổi thành string thì hàm sum bị lỗi
+- v3 bị từ chối nên không được register_raw. Vì vậy get_latest_schema vẫn trả về v2, và v4 được so với v2. Version chỉ tăng khi schema được chấp nhận.
+
+**Giới hạn mô phỏng:** đây là bộ quy tắc giản lược. Schema Registry thật (Avro) còn xét xóa field, kiểu được phép "nới rộng" như int → long, union với null, alias… nên không suy rộng kết quả này ra production.
 
 ### Tham khảo Docker/dbt (tùy chọn, không cộng điểm)
 
