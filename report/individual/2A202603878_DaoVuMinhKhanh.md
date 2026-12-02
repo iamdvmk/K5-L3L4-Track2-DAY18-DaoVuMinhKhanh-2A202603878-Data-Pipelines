@@ -8,7 +8,7 @@
 - MSSV: 2A202603878
 - Lớp: L3B
 - Repo bài nộp: https://github.com/iamdvmk/K5-L3L4-Track2-DAY18-DaoVuMinhKhanh-2A202603878-Data-Pipelines
-- Commit được nộp:
+- Commit được nộp: 786f4e9
 - Python, hệ điều hành và phiên bản dependency thực tế: Python 3.13.17, hệ điều hành Window, phiên bản dependency 8.4.2
 
 ## 2. Tóm tắt cách làm
